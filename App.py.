@@ -1,0 +1,306 @@
+import streamlit as st
+import pandas as pd
+import io
+import re
+import unicodedata
+import graphviz
+
+st.set_page_config(
+    page_title="Scholab Research Toolkit",
+    page_icon="📚",
+    layout="wide"
+)
+
+st.markdown("""
+<style>
+.stApp {
+    background-color: #FFF8EF;
+    color: #292929;
+}
+h1, h2, h3 {
+    color: #AF4721 !important;
+}
+.stButton > button, .stDownloadButton > button {
+    background-color: #AF4721;
+    color: white;
+    border-radius: 8px;
+    border: none;
+}
+</style>
+""", unsafe_allow_html=True)
+
+lang = st.sidebar.selectbox(
+    "Language / Langue", ["Français", "English"]
+)
+
+def tr(fr, en):
+    return fr if lang == "Français" else en
+
+st.title("Scholab Research Toolkit")
+st.caption(tr(
+    "Outils open source pour la recherche scientifique",
+    "Open-source tools for scientific research"
+))
+
+modules = [
+    tr("Accueil", "Home"),
+    tr("Détection des doublons", "Duplicate detection"),
+    "PRISMA 2020",
+    tr("Matrice d'extraction", "Extraction matrix"),
+    "MMAT 2018"
+]
+
+page = st.sidebar.radio("Navigation", modules)
+
+def export_excel(df, name):
+    buffer = io.BytesIO()
+    df.to_excel(buffer, index=False, engine="openpyxl")
+    st.download_button(
+        tr("Télécharger Excel", "Download Excel"),
+        data=buffer.getvalue(),
+        file_name=name + ".xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+def normalize(value):
+    if pd.isna(value):
+        return ""
+    value = unicodedata.normalize("NFKC", str(value))
+    return re.sub(r"\W+", "", value.casefold())
+
+if page == modules[0]:
+    st.header(tr("Bienvenue sur Scholab", "Welcome to Scholab"))
+
+    st.write(tr(
+        "Une boîte à outils destinée aux chercheurs, doctorants et étudiants pour faciliter les revues de littérature systématiques.",
+        "A research toolkit designed to support researchers, PhD students and systematic literature reviews."
+    ))
+
+    st.info(tr(
+        "Les outils assistent le chercheur sans remplacer son jugement scientifique.",
+        "These tools support rather than replace scientific judgment."
+    ))
+
+    st.markdown("""
+    - Bibliographic duplicate detection
+    - PRISMA workflow visualization
+    - Data extraction matrix
+    - MMAT assessment workspace
+    - Excel export
+    """)
+
+elif page == modules[1]:
+    st.header(page)
+
+    uploaded = st.file_uploader(
+        "CSV / Excel", type=["csv", "xlsx"]
+    )
+
+    if uploaded:
+        try:
+            if uploaded.name.lower().endswith(".csv"):
+                df = pd.read_csv(uploaded)
+            else:
+                df = pd.read_excel(uploaded)
+
+            if df.empty or len(df.columns) == 0:
+                st.warning(tr("Fichier vide.", "Empty file."))
+            else:
+                column = st.selectbox(
+                    tr("Colonne des titres ou DOI", "Title or DOI column"),
+                    df.columns
+                )
+
+                keys = df[column].map(normalize)
+                mask = keys.ne("") & keys.duplicated(keep="first")
+
+                duplicates = df[mask]
+                clean = df[~mask]
+
+                a, b, c = st.columns(3)
+                a.metric(tr("Références", "Records"), len(df))
+                b.metric(tr("Doublons potentiels", "Potential duplicates"), len(duplicates))
+                c.metric(tr("Restantes", "Remaining"), len(clean))
+
+                st.subheader(tr("Doublons à vérifier", "Duplicates to review"))
+                st.dataframe(duplicates)
+                export_excel(duplicates, "potential_duplicates")
+
+                st.subheader(tr("Corpus dédoublonné", "Deduplicated corpus"))
+                st.dataframe(clean)
+                export_excel(clean, "scholab_corpus")
+
+        except Exception as e:
+            st.error(str(e))
+
+elif page == "PRISMA 2020":
+    st.header("PRISMA 2020")
+
+    identified = st.number_input(
+        tr("Références identifiées", "Records identified"),
+        min_value=0, step=1
+    )
+
+    duplicates = st.number_input(
+        tr("Doublons supprimés", "Duplicates removed"),
+        min_value=0, max_value=identified, step=1
+    )
+
+    screened = identified - duplicates
+
+    excluded = st.number_input(
+        tr("Références exclues après screening", "Records excluded"),
+        min_value=0, max_value=screened, step=1
+    )
+
+    sought = screened - excluded
+
+    missing = st.number_input(
+        tr("Rapports non récupérés", "Reports not retrieved"),
+        min_value=0, max_value=sought, step=1
+    )
+
+    assessed = sought - missing
+
+    full_excluded = st.number_input(
+        tr("Rapports exclus après lecture intégrale", "Full-text reports excluded"),
+        min_value=0, max_value=assessed, step=1
+    )
+
+    included = assessed - full_excluded
+
+    st.metric(tr("Rapports inclus", "Included reports"), included)
+
+    graph = graphviz.Digraph()
+    graph.attr(rankdir="TB")
+    graph.attr(
+        "node", shape="box", style="rounded,filled",
+        fillcolor="#FFF8EF", color="#AF4721",
+        fontcolor="#292929"
+    )
+
+    nodes = [
+        ("A", tr("Références identifiées", "Records identified"), identified),
+        ("B", tr("Références examinées", "Records screened"), screened),
+        ("C", tr("Rapports recherchés", "Reports sought"), sought),
+        ("D", tr("Rapports évalués", "Reports assessed"), assessed),
+        ("E", tr("Rapports inclus", "Reports included"), included),
+        ("F", tr("Doublons supprimés", "Duplicates removed"), duplicates),
+        ("G", tr("Références exclues", "Records excluded"), excluded),
+        ("H", tr("Rapports non récupérés", "Reports not retrieved"), missing),
+        ("I", tr("Rapports exclus", "Reports excluded"), full_excluded)
+    ]
+
+    for key, label, number in nodes:
+        graph.node(key, f"{label}\n(n = {number})")
+
+    graph.edges(["AB", "BC", "CD", "DE", "AF", "BG", "CH", "DI"])
+
+    st.graphviz_chart(graph)
+
+    st.download_button(
+        tr("Exporter le diagramme DOT", "Export DOT diagram"),
+        graph.source,
+        "prisma_workflow.dot"
+    )
+
+    export_excel(
+        pd.DataFrame(
+            [(label, number) for _, label, number in nodes],
+            columns=["Stage", "N"]
+        ),
+        "prisma_counts"
+    )
+
+    st.caption(tr(
+        "Diagramme simplifié inspiré de PRISMA 2020. Le nombre d'études distinctes et les motifs d'exclusion doivent être documentés séparément.",
+        "Simplified PRISMA-inspired diagram. Distinct study counts and exclusion reasons must be documented separately."
+    ))
+
+    st.markdown("[PRISMA Statement](https://www.prisma-statement.org/)")
+
+elif page == modules[3]:
+    st.header(page)
+
+    columns = [
+        "Study ID", "Authors", "Year", "Title",
+        "DOI", "Country", "Objective",
+        "Study design", "Sample", "Methodology",
+        "Key findings", "Limitations",
+        "Research gap", "Notes"
+    ]
+
+    if "matrix" not in st.session_state:
+        st.session_state.matrix = pd.DataFrame(
+            [[""] * len(columns)], columns=columns
+        )
+
+    edited = st.data_editor(
+        st.session_state.matrix,
+        num_rows="dynamic",
+        key="extraction_editor"
+    )
+
+    export_excel(edited, "scholab_extraction_matrix")
+
+elif page == "MMAT 2018":
+    st.header("Mixed Methods Appraisal Tool")
+
+    st.write(tr(
+        "Espace de documentation des évaluations méthodologiques MMAT 2018.",
+        "Workspace for documenting MMAT 2018 methodological assessments."
+    ))
+
+    st.markdown("[Official MMAT resources](http://mixedmethodsappraisaltoolpublic.pbworks.com/)")
+
+    st.warning(tr(
+        "Utilisez les critères officiels correspondant au design de chaque étude. Aucun score global automatique n'est calculé.",
+        "Use the official criteria for each study design. No automatic overall score is calculated."
+    ))
+
+    columns = [
+        "Study ID", "Study design",
+        "Screening 1", "Screening 2",
+        "Criterion 1", "Criterion 2",
+        "Criterion 3", "Criterion 4",
+        "Criterion 5", "Justification",
+        "Reviewer"
+    ]
+
+    answers = ["Yes", "No", "Can't tell"]
+
+    config = {
+        col: st.column_config.SelectboxColumn(
+            col, options=answers
+        )
+        for col in columns[2:9]
+    }
+
+    config["Study design"] = st.column_config.SelectboxColumn(
+        "Study design",
+        options=[
+            "Qualitative",
+            "Randomized controlled trial",
+            "Quantitative non-randomized",
+            "Quantitative descriptive",
+            "Mixed methods"
+        ]
+    )
+
+    if "mmat" not in st.session_state:
+        st.session_state.mmat = pd.DataFrame(
+            [[None] * len(columns)], columns=columns
+        )
+
+    edited = st.data_editor(
+        st.session_state.mmat,
+        column_config=config,
+        num_rows="dynamic",
+        key="mmat_editor"
+    )
+
+    export_excel(edited, "scholab_mmat_assessment")
+
+st.sidebar.markdown("---")
+st.sidebar.caption("Scholab Research Toolkit — v0.1")
+st.sidebar.caption("MIT License | Open Source")
